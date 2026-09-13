@@ -1,15 +1,13 @@
 pub mod queries;
 pub mod server;
 
-use std::{
-    net::IpAddr,
-    sync::{Arc, RwLock},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use base::steady_clock::SteadyClock;
 use clap::Parser;
-use community::{Register, ServerInfo};
+use community::ServerInfo;
+use community_server_shared::registration::Register;
+use community_server_shared::registration::{RegisterServerAddress, Registration, client};
 use network::network::{
     errors::KickType,
     packet_compressor::DefaultNetworkPacketCompressor,
@@ -24,7 +22,6 @@ use network::network::{
 use server::CommunityServer;
 use sql::database::DatabaseDetails;
 use tokio::sync::mpsc::channel;
-use url::Url;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -33,9 +30,9 @@ struct Args {
     /// to the main server.
     #[arg(short, long)]
     register_password: String,
-    /// Address of the community main server.
-    #[arg(short, long)]
-    main_server_addresses: Vec<Url>,
+    /// Registry endpoints: ADDRESS#PUBLIC_KEY_HASH.
+    #[arg(long)]
+    register_servers: Vec<RegisterServerAddress>,
     /// Max clients allowed to connect to this
     /// instance.
     #[arg(short, long)]
@@ -45,27 +42,28 @@ struct Args {
     #[arg(short, long)]
     ipv6: bool,
 
-    #[arg(short, long)]
+    #[arg(long)]
     pub host: String,
-    #[arg(short, long)]
+    #[arg(long)]
     pub database_port: u16,
-    #[arg(short, long)]
+    #[arg(long)]
     pub database: String,
-    #[arg(short, long)]
+    #[arg(long)]
     pub username: String,
-    #[arg(short, long)]
+    #[arg(long)]
     pub password: String,
-    #[arg(short, long)]
+    #[arg(long)]
     pub ca_cert_path: String,
-    #[arg(short, long)]
+    #[arg(long)]
     pub connection_count: usize,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    env_logger::init();
     let args = Args::parse();
 
-    let addr = "0.0.0.0:0";
+    let addr = if args.ipv6 { "[::]:0" } else { "0.0.0.0:0" };
 
     let (cert, private_key) = create_certifified_keys();
 
@@ -102,7 +100,7 @@ async fn main() -> anyhow::Result<()> {
         },
     )?;
 
-    let register_info = Arc::new(RwLock::new(Register {
+    let register_info = Register {
         password: args.register_password,
         info: ServerInfo {
             cert_hash: match cert {
@@ -116,39 +114,30 @@ async fn main() -> anyhow::Result<()> {
             max_load: args.max_clients,
         },
         port: addr.port(),
-    }));
+    };
 
-    let addr: IpAddr = if args.ipv6 { "[::0]:0" } else { "0.0.0.0:0" }.parse()?;
-    let http = reqwest::ClientBuilder::new().local_address(addr).build()?;
+    for address in args.register_servers {
+        tokio::spawn(client::run(
+            address,
+            Registration::Community(register_info.clone()),
+        ));
+    }
 
-    tokio::spawn(async move {
-        while let Some(ev) = receiver.recv().await {
-            match ev {
-                server::Event::Kick(id) => {
-                    network_server
-                        .kick(
-                            id,
-                            KickType::Kick(
-                                "community server does not allow this connection, \
-                                usually because the account is not valid"
-                                    .to_string(),
-                            ),
-                        )
-                        .await;
+    tokio::select! {
+        _ = network_server.accept() => {},
+        _ = async {
+            while let Some(ev) = receiver.recv().await {
+                match ev {
+                    server::Event::Kick(id) => {
+                        network_server.kick(id, KickType::Kick(
+                            "community server does not allow this connection, \
+                            usually because the account is not valid".into(),
+                        )).await;
+                    }
                 }
             }
-        }
-    });
-
-    // register server every minute
-    loop {
-        let info: Register = register_info.read().unwrap().clone();
-        for main_server_address in &args.main_server_addresses {
-            http.post(main_server_address.clone())
-                .body(serde_json::to_string(&info)?)
-                .send()
-                .await?;
-        }
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        } => {},
     }
+    network_server.close();
+    Ok(())
 }

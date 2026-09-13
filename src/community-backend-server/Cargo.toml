@@ -1,0 +1,24 @@
+[package]
+name = "community-backend-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base = { path = "../../lib/base" }
+network = { path = "../../lib/network" }
+
+community-server-shared = { path = "../../game/community-server-shared" }
+
+anyhow = { version = "1", features = ["backtrace"] }
+async-trait = "0.1"
+bincode = { version = "2", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+env_logger = "0.11"
+ddnet-accounts-types = "0.2"
+log = "0.4"
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+  "macros",
+] }

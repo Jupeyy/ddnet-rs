@@ -1,0 +1,23 @@
+[package]
+name = "community-server-shared"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+base = { path = "../../lib/base" }
+network = { path = "../../lib/network" }
+
+community = { path = "../community" }
+
+anyhow = "1"
+async-trait = "0.1"
+bincode = { version = "2", features = ["serde"] }
+ddnet-accounts-types = "0.2"
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = [
+  "rt-multi-thread",
+  "sync",
+  "time",
+  "macros",
+] }

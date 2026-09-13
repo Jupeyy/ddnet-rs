@@ -21,8 +21,8 @@ use super::{
         NetworkIncomingInterface, UnreliableUnorderedError,
     },
     types::{
-        NetworkInOrderChannel, NetworkInOrderPackets, NetworkServerCertMode,
-        NetworkServerCertModeResult, NetworkServerInitOptions,
+        NetworkClientInitOptions, NetworkInOrderChannel, NetworkInOrderPackets,
+        NetworkServerCertMode, NetworkServerCertModeResult, NetworkServerInitOptions,
     },
 };
 use pool::{mt_datatypes::PoolVec, mt_pool::Pool};
@@ -54,6 +54,8 @@ where
     I: NetworkIncomingInterface<Z>,
     E: NetworkEndpointInterface<Z, I>,
 {
+    /// Creates the endpoint; call `accept` to run its accept loop when using
+    /// this type directly (the synchronous wrapper starts its own loop).
     /// Returns a tuple of:
     /// Self, server_cert, server_addr, net_event_notifier
     #[instrument(level = "trace", skip_all)]
@@ -122,6 +124,148 @@ where
             _i: PhantomData,
         };
         Ok((res, server_cert, sock_addr, event_notifier))
+    }
+
+    /// Create a client endpoint on the caller's Tokio runtime. Call `connect_to`
+    /// to start a connection; completion is reported through the event generator.
+    pub fn init_client(
+        bind_addr: SocketAddr,
+        game_event_generator: Arc<dyn NetworkEventToGameEventGenerator + Send + Sync>,
+        time: &SteadyClock,
+        options: NetworkClientInitOptions,
+        plugins: NetworkPlugins,
+    ) -> anyhow::Result<(Self, NetworkEventNotifier)> {
+        let endpoint = E::make_client_endpoint(bind_addr, &options)?;
+        let event_notifier = NetworkEventNotifier {
+            rt: tokio::runtime::Handle::current(),
+            notifiers: [Some(Default::default()), None],
+        };
+        let pool = Pool::builder()
+            .with_limit(
+                options
+                    .base
+                    .max_packets_pooled
+                    .and_then(|p| p.try_into().ok())
+                    .unwrap_or(512.try_into().unwrap()),
+            )
+            .build_sized(options.base.packet_capacity.unwrap_or(8), || {
+                Vec::with_capacity(options.base.packet_size.unwrap_or(256))
+            });
+        Ok((
+            Self {
+                is_server: false,
+                endpoint,
+                connections: NetworkConnections::new(options.base.id_generator),
+                all_in_order_packets: Default::default(),
+                game_event_generator: InternalGameEventGenerator {
+                    game_event_generator,
+                    game_event_notifier: event_notifier.clone(),
+                },
+                time: time.clone(),
+                is_debug: options.base.debug_printing.unwrap_or(false),
+                packet_pool: pool,
+                stream_receive_window: options.base.stream_receive_window,
+                plugins,
+                _z: PhantomData,
+                _i: PhantomData,
+            },
+            event_notifier,
+        ))
+    }
+
+    /// Run the server accept loop on the current runtime. Cancel this future and
+    /// call `close` when shutting down; no dedicated runtime or OS thread is created.
+    pub async fn accept(&self) {
+        while let Some(incoming) = self.endpoint.accept().await {
+            let mut allowed = true;
+            for plugin in self.plugins.connection_plugins.iter() {
+                allowed &= plugin.on_incoming(&incoming.remote_addr()).await;
+            }
+            if !allowed {
+                continue;
+            }
+            if let Ok(connection) = incoming.accept() {
+                NetworkConnections::handle_connection(
+                    &self.connections,
+                    &self.game_event_generator,
+                    connection,
+                    None,
+                    self.time.clone(),
+                    &self.all_in_order_packets,
+                    self.is_debug,
+                    &self.plugins.packet_plugins,
+                    &self.plugins.connection_plugins,
+                    self.stream_receive_window,
+                )
+                .await;
+            }
+        }
+    }
+
+    /// Begin a connection without blocking the runtime. Wait for `Connected`
+    /// before sending. The returned ID also identifies failed connection events.
+    pub async fn connect_to(&self, addr: SocketAddr) -> anyhow::Result<NetworkConnectionId> {
+        let connection = self.endpoint.connect(addr, "localhost")?;
+        let id = self.connections.id_gen.get_next(TY);
+        NetworkConnections::handle_connection(
+            &self.connections,
+            &self.game_event_generator,
+            connection,
+            Some(&id),
+            self.time.clone(),
+            &self.all_in_order_packets,
+            self.is_debug,
+            &self.plugins.packet_plugins,
+            &self.plugins.connection_plugins,
+            self.stream_receive_window,
+        )
+        .await;
+        Ok(id)
+    }
+
+    /// Close the endpoint, including pending handshakes and established connections.
+    pub fn close(&self) {
+        self.endpoint
+            .close(ConnectionErrorCode::Shutdown, "graceful shutdown");
+    }
+
+    /// Serialize and send on a reliable ordered channel without blocking locks.
+    /// Await calls sequentially to preserve application message order.
+    pub async fn send_in_order_to<T: serde::Serialize>(
+        &self,
+        message: &T,
+        id: &NetworkConnectionId,
+        channel: NetworkInOrderChannel,
+    ) -> anyhow::Result<()> {
+        let mut packet = self.packet_pool.new();
+        bincode::serde::encode_into_std_write(message, &mut *packet, bincode::config::standard())?;
+        let connection = self
+            .connections
+            .get_connection_impl_clone_by_id(id)
+            .await
+            .ok_or_else(|| anyhow!("connection is not established"))?;
+        let channel_packets = self
+            .all_in_order_packets
+            .lock()
+            .await
+            .entry(*id)
+            .or_default()
+            .entry(channel)
+            .or_default()
+            .clone();
+        let in_order = channel_packets.lock().await;
+        let packet = NetworkConnections::<C, TY>::prepare_write_packet(
+            id,
+            &packet,
+            &self.packet_pool,
+            &self.plugins.packet_plugins,
+        )
+        .await?;
+        connection
+            .push_ordered_reliable_packet_in_order(packet, channel)
+            .await;
+        drop(in_order);
+        connection.send_one_ordered_reliable(channel).await
     }
 
     #[instrument(level = "trace", skip_all, parent = None, fields(bench_skip_render = true))]

@@ -16,10 +16,3 @@ pub struct ServerInfo {
 pub struct Info {
     pub servers: HashMap<SocketAddr, ServerInfo>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Register {
-    pub password: String,
-    pub info: ServerInfo,
-    pub port: u16,
-}

@@ -2126,13 +2126,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "community-backend-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base",
+ "bincode",
+ "clap 4.6.6",
+ "community-server-shared",
+ "ddnet-accounts-types",
+ "env_logger",
+ "log 0.4.33",
+ "network",
+ "tokio",
+]
+
+[[package]]
 name = "community-register-server"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "axum",
+ "base",
+ "bincode",
  "clap 4.6.6",
  "community",
+ "community-server-shared",
+ "env_logger",
+ "log 0.4.33",
+ "network",
  "tokio",
  "tower-http",
 ]
@@ -2146,21 +2170,37 @@ dependencies = [
  "base",
  "clap 4.6.6",
  "community",
+ "community-server-shared",
  "ddnet-account-client-http-fs",
  "ddnet-account-client-reqwest",
  "ddnet-account-game-server",
  "ddnet-accounts-shared",
  "ddnet-accounts-types",
+ "env_logger",
  "game-database",
  "game-database-backend",
  "log 0.4.33",
  "network",
- "reqwest",
  "serde_json",
  "sql",
  "tokio",
- "url",
  "x509-cert",
+]
+
+[[package]]
+name = "community-server-shared"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base",
+ "bincode",
+ "community",
+ "ddnet-accounts-types",
+ "log 0.4.33",
+ "network",
+ "serde",
+ "tokio",
 ]
 
 [[package]]
